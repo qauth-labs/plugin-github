@@ -8,6 +8,29 @@ release (RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+The release for QAuth 0.4, on npm's `latest` dist-tag. **Breaking**: QAuth 0.2
+and 0.3 do not load it, and QAuth 0.4 does not start with `0.1.0`. The changes
+since `0.1.0` are those of
+[`0.2.0-rc.0`](https://github.com/qauth-labs/plugin-github/releases/tag/v0.2.0-rc.0),
+and the README's
+[Move from 0.1.0](https://github.com/qauth-labs/plugin-github/blob/v0.2.0/README.md#move-from-010)
+has the steps. Experimental: QAuth loads it only with `PLUGIN_API_ENABLED=true`,
+and its plugin API may change before QAuth 1.0.
+
+### Changed
+
+- Nothing but the version since `0.2.0-rc.0`: the code, the plugin SDK
+  (`0.4.0`), the AuthMethod contract (`qauth-auth-method/1-rc.1`) and the
+  end-to-end suite's QAuth `0.4.0` images are the same.
+
+### Known limits
+
+- `0.2.0-rc.0` was tried once by hand against github.com on QAuth `0.4.0`,
+  with an OAuth app: a first sign-in created the account with its verified
+  email. `prompt=login` and `max_age` were not tried there.
+
 ## [0.2.0-rc.0]
 
 For QAuth 0.4. Nothing changes at GitHub. A realm keeps its configuration,
@@ -89,7 +112,8 @@ The first release candidate. Experimental: QAuth loads it only with
   publishing, for a maintainer's approval with 2FA.
 
 [#3]: https://github.com/qauth-labs/plugin-github/issues/3
-[Unreleased]: https://github.com/qauth-labs/plugin-github/compare/v0.2.0-rc.0...HEAD
+[Unreleased]: https://github.com/qauth-labs/plugin-github/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/qauth-labs/plugin-github/compare/v0.2.0-rc.0...v0.2.0
 [0.2.0-rc.0]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0...v0.2.0-rc.0
 [0.1.0]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0-rc.0...v0.1.0
 [0.1.0-rc.0]: https://github.com/qauth-labs/plugin-github/releases/tag/v0.1.0-rc.0

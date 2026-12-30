@@ -20,8 +20,17 @@ and has its own version line.
 
 | Plugin       | QAuth server                    | AuthMethod contract        | Plugin SDK   |
 | ------------ | ------------------------------- | -------------------------- | ------------ |
-| `0.1.0`      | `0.2.0` and later on `0.2`      | `qauth-auth-method/1-rc.0` | `0.2.0`      |
+| `0.2.0`      | `0.4`                           | `qauth-auth-method/1-rc.1` | `0.4.0`      |
+| `0.1.0`      | `0.2.0` and later on `0.2` (1)  | `qauth-auth-method/1-rc.0` | `0.2.0`      |
 | `0.1.0-rc.0` | `0.2.0-rc.1` and later on `0.2` | `qauth-auth-method/1-rc.0` | `0.2.0-rc.1` |
+
+QAuth `0.4` does not start with a plugin made for `1-rc.0`, and an older QAuth
+does not take one made for `1-rc.1`: change the two together
+([Move from 0.1.0](#move-from-010)).
+
+(1) Version `0.1.0`'s README seals the client secret at
+`…/plugins/github/secrets/seal`, a route only QAuth `0.2.0` has. From `0.2.1`
+on, seal it as [step 4](#4-configure-it-for-a-realm) below says.
 
 ## How it signs a person in
 
@@ -62,6 +71,17 @@ Only the primary address is taken. An address that is verified but not
 primary is not used, and a list with no primary address, or two, gives no
 email at all.
 
+**A sign-in that must be a new one.** An application asks for one with
+`prompt=login` or `max_age`, and QAuth needs one itself for some steps, such as
+linking a sign-in to an account. GitHub cannot vouch for it: it has no parameter
+that makes a person sign in again (its `prompt` takes `select_account` alone,
+which shows the account picker), and it never says when they signed in. So
+GitHub alone does not complete such a request. The person proves another factor
+of their account beside it, or, when the account has none, is back at the
+sign-in page and nobody is signed in. Every other sign-in works. An application
+that sends `max_age` or `prompt=login` on every request should not offer GitHub
+as the only way in.
+
 **The access token** is used for the two reads of one sign-in, and nowhere
 else. It is never stored, logged or handed to QAuth. Each call that carries a
 credential (the code and the client secret, or the access token) follows no
@@ -89,8 +109,7 @@ would need a real account.
 
 ## Install it (operators)
 
-You need QAuth `0.2.0` or later, and an image you build on top of
-QAuth's released one.
+You need QAuth `0.4`, and an image you build on top of QAuth's released one.
 
 ### 1. Register the app on GitHub
 
@@ -107,8 +126,9 @@ Keep the client id and generate a client secret.
 
 ### 2. Add the package to the server image
 
-The image is a self-contained tree under `/app`. Install the plugin into a
-separate stage, nested, so it brings its own copy of the plugin SDK, and copy
+The image is Debian 13 and runs one bundled program, `/app/main.js`, which
+imports a listed plugin from `/app/node_modules/<package name>`. Install the
+plugin into a separate stage, nested, so it brings its own copy of the plugin SDK, and copy
 it in. `--omit=peer` makes it use the server's own `zod`; `--ignore-scripts`
 runs no install script. Pin the server image by digest and the plugin by
 version, and install from a lockfile you have read, so every build gets the
@@ -119,16 +139,16 @@ your build context, without installing anything:
 mkdir plugins && cd plugins
 npm init --yes > /dev/null
 npm install --package-lock-only --save-exact --omit=dev --omit=peer \
-  --install-strategy=nested --ignore-scripts @qauth-labs/plugin-github@0.1.0
+  --install-strategy=nested --ignore-scripts @qauth-labs/plugin-github@0.2.0
 ```
 
 Read `package-lock.json` and commit both files. Then:
 
 ```dockerfile
-ARG QAUTH_IMAGE=ghcr.io/qauth-labs/qauth/auth-server:0.2.0@sha256:<digest>
+ARG QAUTH_IMAGE=ghcr.io/qauth-labs/qauth/auth-server:0.4.0@sha256:<digest>
 
 # The build stage writes the files the server will run: pin it by digest too.
-FROM node:26-alpine@sha256:<digest> AS plugin
+FROM node:26-trixie-slim@sha256:<digest> AS plugin
 WORKDIR /plugin
 COPY plugins/package.json plugins/package-lock.json ./
 RUN npm ci --omit=dev --omit=peer --install-strategy=nested --ignore-scripts
@@ -138,6 +158,10 @@ COPY --from=plugin --chown=nodejs:nodejs \
   /plugin/node_modules/@qauth-labs/plugin-github \
   /app/node_modules/@qauth-labs/plugin-github
 ```
+
+Run the same image for every service role: a process of the `web` role imports
+the plugin, and one that serves only the admin API reads its manifest,
+`qauth-plugin.json`, and runs none of its code.
 
 Rebuild it at every QAuth upgrade, with the lockfile moved to the plugin
 version made for that release by the same `npm install --package-lock-only`.
@@ -169,9 +193,20 @@ Through QAuth's admin API, per realm (`{realm}` is the realm's id, `github`
 the plugin's name):
 
 1. Seal the client secret:
-   `POST /admin/v1-rc.0/realms/{realm}/plugins/github/secrets/seal` with
-   `{"path": "clientSecret", "value": "<client secret>"}`. The answer's
-   `sealed` value is what the server stores; the secret itself never is.
+   `POST /admin/v1-rc.0/realms/{realm}/secrets/seal` with
+
+   ```json
+   {
+     "operation": "plugins.update",
+     "member": "/secrets/clientSecret",
+     "params": { "plugin": "github" },
+     "value": "<client secret>"
+   }
+   ```
+
+   The caller needs the `secrets.seal` permission. The answer's `sealed` value
+   goes into the next call; the secret itself is in no other request.
+
 2. Set the configuration:
    `POST /admin/v1-rc.0/realms/{realm}/plugins/github/config` with
    `{"version": <current version>, "config": {"clientId": "<client id>"}, "secrets": {"clientSecret": {"sealed": "<sealed>"}}}`.
@@ -179,9 +214,18 @@ the plugin's name):
 3. Enable it: `POST /admin/v1-rc.0/realms/{realm}/plugins/github/enable` with
    `{"version": <current version>}`.
 
+Both name the state they act on twice: its `version` in the body, and the
+`ETag` of the plugin's last read
+(`GET /admin/v1-rc.0/realms/{realm}/plugins/github`) in `If-Match`. Without the
+header the answer is `428`; once the plugin's state moved it is `412`.
+
 Setting the configuration and enabling the plugin are security operations:
-each needs an approval (`QAuth-Approval` header), as QAuth's admin API
-documentation describes.
+each needs a sign-in at most five minutes old and an approval
+(`QAuth-Approval` header), as QAuth's admin API documentation describes.
+
+A later configuration keeps the stored secret when it names none, except when
+`baseUrl` changes, is added or is left out: then the client secret must be sealed
+and sent again, so it never goes to a server it was not set for.
 
 | Setting        | Required | What it is                                                                               |
 | -------------- | -------- | ---------------------------------------------------------------------------------------- |
@@ -191,8 +235,33 @@ documentation describes.
 
 Once enabled, the realm's sign-in offers GitHub, and an application can send
 the browser straight to it with `qauth_upstream=github` on
-`/oauth/authorize`. A first sign-in creates an account when the realm allows
-sign-up.
+`/oauth/authorize`. A first sign-in asks the person whether to start a new
+account, when the realm allows sign-up, or to join one they have.
+
+### Move from 0.1.0
+
+`0.1.0` runs on QAuth `0.2` and `0.2.0` on QAuth `0.4`, so the plugin moves with
+the server:
+
+1. Read QAuth's [upgrade guide](https://docs.qauth.dev/operate/upgrades/). QAuth
+   `0.4` draws no sign-in page itself: the ceremony app must run behind the
+   realm's origin first.
+2. Build the image again as in step 2 above: QAuth `0.4.0`, this plugin at
+   `0.2.0`, and a Debian build stage in place of Alpine.
+3. Upgrade as the guide says. `AUTH_METHOD_PLUGINS` and `PLUGIN_API_ENABLED`
+   stay as they are.
+
+4. In a realm where the plugin was last configured on QAuth `0.2.0`, configure
+   it again as in [step 4](#4-configure-it-for-a-realm), with the client secret
+   sealed again, and enable it. QAuth `0.2.0` did not record which package wrote
+   a realm's state, so the plugin is off there after the upgrade, and the admin
+   API shows `mismatch: package_unrecorded`. A realm configured on `0.2.1` or
+   later keeps its client id, its sealed secret and whether the plugin is on.
+
+Nothing changes at GitHub: the plugin's name, type and callback are the same,
+and each person keeps their account. Both ways were tried once by hand, from
+`0.1.0` on QAuth `0.2.0` and on `0.2.3` to this version on `0.4.0` over the same
+database; the end-to-end suite does not repeat them.
 
 ### GitHub Enterprise Server
 
@@ -229,6 +298,10 @@ pnpm install
 pnpm run lint && pnpm run format:check && pnpm run typecheck && pnpm test
 ```
 
+`pnpm run build` compiles the package and then writes `qauth-plugin.json`, the
+manifest QAuth reads before any of the plugin's code. It is made from the
+compiled package: never edit or commit it.
+
 `pnpm test` runs the unit tests against a fake GitHub, and the plugin SDK's
 contract test kit (`checkAuthMethod`), for github.com and for an Enterprise
 Server.
@@ -242,7 +315,8 @@ pnpm run e2e
 It packs the plugin, builds QAuth's released server image with the plugin
 added as above, starts it with PostgreSQL, Redis and a mock GitHub
 Enterprise Server, configures the plugin through the admin API and signs in
-through the server's pages. It checks that:
+through the server's redirects and its Interaction API, as the ceremony app's
+page does; no ceremony app runs. It checks that:
 
 - the first sign-in creates an account keyed by the numeric id;
 - a renamed login, and a changed email address, sign in the same account;
@@ -250,6 +324,9 @@ through the server's pages. It checks that:
 - the access token is not in the database, the logs or the events;
 - a callback with a wrong `state` is refused;
 - a private base URL is refused unless the allowlist names it;
+- a configuration that changes or drops the base URL does not keep the stored
+  client secret;
+- a sign-in that must be a new one is not taken from GitHub alone;
 - with `PLUGIN_API_ENABLED` off, the boot skips the plugin and says why.
 
 CI runs both on every pull request. Releases are described in

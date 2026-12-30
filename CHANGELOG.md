@@ -8,6 +8,40 @@ release (RELEASING.md).
 
 ## [Unreleased]
 
+For QAuth 0.4. Nothing changes at GitHub. A realm keeps its configuration,
+unless it was last configured on QAuth 0.2.0: there the plugin is off after the
+upgrade until it is configured and enabled again. The README's "Move from 0.1.0"
+has the steps.
+
+### Added
+
+- `qauth-plugin.json`, the manifest QAuth 0.4 reads before any of the plugin's
+  code. The build writes it from the compiled package, and CI checks that the
+  tarball holds it.
+
+### Changed
+
+- **Breaking**: the package needs QAuth 0.4. It is written against the
+  AuthMethod contract `qauth-auth-method/1-rc.1` and depends on
+  `@qauth-labs/plugin-sdk` `0.4.0`; QAuth 0.2 and 0.3 do not load it.
+- The end-to-end suite runs QAuth's released `0.4.0` images and signs in
+  through the Interaction API. It also checks a sign-in that must be a new one,
+  which GitHub alone cannot complete: it never says when a person signed in.
+- TypeScript 7, and current Vitest, Oxlint and Oxfmt.
+
+### Fixed
+
+- The README seals the client secret through the realm's `secrets/seal`
+  operation. The plugin's own seal route, which it named, is gone since QAuth
+  0.2.1 ([#3]).
+
+### Security
+
+- A stored client secret is no longer kept when `baseUrl` is left out of a new
+  configuration. QAuth asks for it again when a base URL is added or names
+  another host; the plugin now names `baseUrl` as what decides where the secret
+  goes, so an Enterprise Server's secret is not sent to github.com either.
+
 ## [0.1.0] - 2026-11-07
 
 The first release, on npm's `latest` dist-tag. Experimental: QAuth loads it
@@ -52,6 +86,7 @@ The first release candidate. Experimental: QAuth loads it only with
 - A release workflow that stages the package on npm through trusted
   publishing, for a maintainer's approval with 2FA.
 
+[#3]: https://github.com/qauth-labs/plugin-github/issues/3
 [Unreleased]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0-rc.0...v0.1.0
 [0.1.0-rc.0]: https://github.com/qauth-labs/plugin-github/releases/tag/v0.1.0-rc.0

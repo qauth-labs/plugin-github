@@ -14,7 +14,7 @@ import { configSchema, endpointsOf, type GitHubConfig } from './config.js';
 import { GITHUB_SCOPE, GitHubFailure, readPerson, redeemCode } from './github.js';
 
 /**
- * GitHub sign-in as a QAuth AuthMethod (contract `qauth-auth-method/1-rc.0`).
+ * GitHub sign-in as a QAuth AuthMethod (contract `qauth-auth-method/1-rc.1`).
  *
  * 1. `start()` makes a fresh `state` and PKCE verifier for each sign-in,
  *    keeps both in the transaction the server holds, and sends the browser
@@ -116,7 +116,15 @@ export const authMethod: AuthMethod<GitHubConfig, GitHubTransaction> = {
   display: { name: 'GitHub' },
   configSchema,
   steps: [UPSTREAM_STEP_URN],
+  // Where the client secret goes. The server's own rule asks for it again when
+  // a base URL is new or names another host, and not when one is taken away,
+  // which would send an Enterprise Server's secret to github.com.
+  secretDestinationMembers: ['baseUrl'],
 
+  // `freshSignIn` changes nothing here. GitHub has no parameter that makes a
+  // person sign in again (`prompt` takes `select_account` alone) and never says
+  // when they did, so `verify()` names no `authenticatedAt`, and the server
+  // does not take the sign-in as a new one.
   async start(_request, context) {
     const { config } = context;
     // 32 random bytes each: 43 base64url characters.

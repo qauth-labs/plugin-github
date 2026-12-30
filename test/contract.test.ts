@@ -3,7 +3,11 @@
  * to it: the SDK's contract test kit, `checkAuthMethod`, with a fake GitHub
  * playing the provider.
  */
-import { AUTH_METHOD_CONTRACT, AUTH_METHOD_PLUGIN_EXPORT } from '@qauth-labs/plugin-sdk';
+import {
+  AUTH_METHOD_CONTRACT,
+  AUTH_METHOD_PLUGIN_EXPORT,
+  authMethodPluginManifest,
+} from '@qauth-labs/plugin-sdk';
 import { checkAuthMethod } from '@qauth-labs/plugin-sdk/testing';
 import { describe, expect, it } from 'vitest';
 
@@ -25,5 +29,19 @@ describe('the package', () => {
   it('meets the AuthMethod contract for a GitHub Enterprise Server', async () => {
     const config = { ...CONFIG, baseUrl: 'https://github.corp.example' };
     await checkAuthMethod(plugin.authMethod, new FakeGitHub(config).scenario());
+  });
+});
+
+describe('the manifest', () => {
+  it('describes the method, its one secret and the member that moves it', () => {
+    expect(authMethodPluginManifest(plugin)).toMatchObject({
+      contract: 'qauth-auth-method/1-rc.1',
+      kind: 'auth-method',
+      id: 'github',
+      type: 'github',
+      displayName: 'GitHub',
+      secretPaths: ['clientSecret'],
+      secretDestinationMembers: ['baseUrl'],
+    });
   });
 });

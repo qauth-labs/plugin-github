@@ -7,9 +7,9 @@
 # without its peer dependencies, so it uses the server's zod, and without
 # install scripts. An operator installs a released version from a lockfile
 # with `npm ci`; this test installs the tarball it has just packed.
-ARG QAUTH_IMAGE=ghcr.io/qauth-labs/qauth/auth-server:0.2.0@sha256:8e3ffac13decc059b5dc8c0ba9cc3f9f9331718fb74771f65364688d83aff705
+ARG QAUTH_IMAGE=ghcr.io/qauth-labs/qauth/auth-server:0.4.0@sha256:77b634ca32958d9e1fe1964691ea9fa04594a1e40a38131777337481482a6784
 
-FROM node:26-alpine@sha256:c6ad9e9c1d80f6eb607c26b4b0a132ff7a2344fad1c78ea3baa2a7d4c8de6d94 AS plugin
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS plugin
 WORKDIR /plugin
 COPY .work/plugin.tgz /tmp/plugin.tgz
 RUN npm init --yes > /dev/null \

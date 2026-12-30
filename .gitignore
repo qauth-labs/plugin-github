@@ -2,5 +2,7 @@ node_modules/
 dist/
 coverage/
 *.tgz
+# The plugin's manifest: the build writes it, never by hand.
+qauth-plugin.json
 # The end-to-end suite's generated certificates, allowlist and logs.
 e2e/.work/

@@ -43,7 +43,13 @@ jobs:
         run: |
           set -euo pipefail
           pnpm pack --pack-destination "$RUNNER_TEMP/pack"
-          tar -tzf "$RUNNER_TEMP"/pack/*.tgz
+          tar -tzf "$RUNNER_TEMP"/pack/*.tgz | tee "$RUNNER_TEMP/files.txt"
+          # QAuth reads the plugin's manifest before any of its code; without
+          # it the server does not start.
+          grep -qx 'package/qauth-plugin.json' "$RUNNER_TEMP/files.txt" || {
+            echo "The tarball holds no qauth-plugin.json." >&2
+            exit 1
+          }
 
   e2e:
     runs-on: ubuntu-24.04

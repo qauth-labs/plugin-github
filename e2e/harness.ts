@@ -1,6 +1,6 @@
 /**
  * What the end-to-end suite drives the deployment with: a browser of sorts (a
- * cookie jar and the HTML forms of QAuth's pages), the admin API (an admin
+ * cookie jar and a client of the Interaction API), the admin API (an admin
  * account, a DPoP-bound access token and a fresh DPoP proof for each call),
  * the database and the logs (through docker compose), and the mock GitHub's
  * control API. e2e/run.sh starts the deployment and sets the environment.
@@ -174,25 +174,12 @@ export class CookieJar {
   }
 }
 
-/** One request to the server with the jar's cookies; redirects are not followed. */
-export async function browse(
-  jar: CookieJar,
-  url: string | URL,
-  init: { method?: string; form?: URLSearchParams } = {}
-): Promise<Response> {
-  const headers: Record<string, string> = {};
+/** Open a page of the server with the jar's cookies; redirects are not followed. */
+export async function browse(jar: CookieJar, url: string | URL): Promise<Response> {
   const cookie = jar.header();
-  if (cookie !== undefined) headers['cookie'] = cookie;
-  let body: string | undefined;
-  if (init.form !== undefined) {
-    headers['content-type'] = 'application/x-www-form-urlencoded';
-    body = init.form.toString();
-  }
   const response = await fetch(new URL(url, SERVER), {
-    method: init.method ?? 'GET',
-    headers,
+    headers: cookie === undefined ? {} : { cookie },
     redirect: 'manual',
-    ...(body === undefined ? {} : { body }),
   });
   jar.storeFrom(response);
   return response;
@@ -242,39 +229,82 @@ export function linkWithClass(html: string, className: string): string | undefin
   return undefined;
 }
 
-/** A form as the page rendered it. */
-export interface HtmlForm {
-  readonly action: string;
-  readonly fields: URLSearchParams;
-  readonly buttons: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+// ---------------------------------------------------------------------------
+// The Interaction API, as the ceremony app's page calls it. The deployment runs
+// no ceremony app: a redirect to `/ui/interaction/<id>` names the interaction,
+// and the suite reads its step and answers it, with no page in between.
+
+const INTERACTION_PREFIX = '/interaction/v1-rc.0';
+
+/** The steps the suite meets, by their URNs. */
+export const STEPS = {
+  /** The page a provider was picked at; it shows why a provider's sign-in failed. */
+  upstream: 'urn:qauth:ia:upstream:v1-rc.0',
+  /** Asks whether an identity no account holds starts a new account. */
+  upstreamLink: 'urn:qauth:ia:upstream_link:v1-rc.0',
+  /** The profile details a realm asks a new account for. */
+  profile: 'urn:qauth:ia:profile:v1-rc.0',
+  consent: 'urn:qauth:ia:consent:v1-rc.0',
+} as const;
+
+/** The current step of an interaction, with what a page needs to draw it. */
+export interface StepView {
+  readonly step: string;
+  /** The value the next answer must carry. */
+  readonly csrf: string;
+  /** Each step's parameters, by its URN. */
+  readonly params: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Why the last try was refused. */
+  readonly error?: unknown;
 }
 
-/** Every `<form>` of a page, with its inputs as a browser would send them. */
-export function formsOf(html: string): HtmlForm[] {
-  const forms: HtmlForm[] = [];
-  for (const match of html.matchAll(/<form\b[^>]*>([\s\S]*?)<\/form>/gi)) {
-    const formTag = /^<form\b[^>]*>/i.exec(match[0])?.[0] ?? '<form>';
-    const fields = new URLSearchParams();
-    for (const input of (match[1] ?? '').matchAll(/<input\b[^>]*>/gi)) {
-      const attributes = attributesOf(input[0]);
-      const name = attributes.get('name');
-      if (name === undefined || name === '') continue;
-      const type = (attributes.get('type') ?? 'text').toLowerCase();
-      if ((type === 'checkbox' || type === 'radio') && !attributes.has('checked')) continue;
-      if (type === 'submit' || type === 'button') continue;
-      fields.append(name, attributes.get('value') ?? (type === 'checkbox' ? 'on' : ''));
-    }
-    const buttons: { name: string; value: string }[] = [];
-    for (const button of (match[1] ?? '').matchAll(/<button\b[^>]*>/gi)) {
-      const attributes = attributesOf(button[0]);
-      const name = attributes.get('name');
-      if (name !== undefined && (attributes.get('type') ?? 'submit').toLowerCase() === 'submit') {
-        buttons.push({ name, value: attributes.get('value') ?? '' });
-      }
-    }
-    forms.push({ action: attributesOf(formTag).get('action') ?? '', fields, buttons });
+/** What an answer led to: the interaction's next step, or a URL to go to. */
+export type AnswerResult =
+  | { readonly result: 'step'; readonly interaction: StepView }
+  | { readonly result: 'redirect'; readonly location: string };
+
+/** The interaction the ceremony page at `url` is for; undefined for any other URL. */
+export function interactionIdOf(url: URL): string | undefined {
+  if (url.origin !== SERVER) return undefined;
+  return /^\/ui\/interaction\/([A-Za-z0-9_-]{43})$/.exec(url.pathname)?.[1];
+}
+
+async function interactionJson(request: string, response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (response.status !== 200) {
+    throw new Error(`${request} answered ${String(response.status)}: ${text.slice(0, 500)}`);
   }
-  return forms;
+  return JSON.parse(text);
+}
+
+/** Read the current step of an interaction. */
+export async function readStep(id: string): Promise<StepView> {
+  const path = `${INTERACTION_PREFIX}/${id}`;
+  return (await interactionJson(`GET ${path}`, await fetch(new URL(path, SERVER)))) as StepView;
+}
+
+/** Answer the step `view` as the realm's own page does: same origin, with the browser's cookies. */
+export async function answerStep(
+  jar: CookieJar,
+  id: string,
+  view: StepView,
+  fields: Readonly<Record<string, unknown>>
+): Promise<AnswerResult> {
+  const path = `${INTERACTION_PREFIX}/${id}/answer`;
+  const cookie = jar.header();
+  const response = await fetch(new URL(path, SERVER), {
+    method: 'POST',
+    headers: {
+      origin: SERVER,
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+      ...(cookie === undefined ? {} : { cookie }),
+    },
+    body: JSON.stringify({ type: view.step, csrf: view.csrf, ...fields }),
+    redirect: 'manual',
+  });
+  jar.storeFrom(response);
+  return (await interactionJson(`POST ${path} (${view.step})`, response)) as AnswerResult;
 }
 
 // ---------------------------------------------------------------------------
@@ -299,25 +329,39 @@ function thumbprint(jwk: JsonWebKey): string {
   return base64url(createHash('sha256').update(JSON.stringify(members)).digest());
 }
 
+/** What an admin API call answered. */
+export interface AdminAnswer {
+  readonly status: number;
+  /** The version of the resource, which a change of it names in `If-Match`. */
+  readonly etag: string;
+  readonly body: Record<string, unknown>;
+}
+
 /** The admin API, as one security admin of the master realm. */
 export class Admin {
   private constructor(
     readonly realmId: string,
     readonly accountId: string,
+    private readonly passkeyId: string,
     private readonly token: string,
     private readonly proofKey: KeyObject,
     private readonly proofJwk: JsonWebKey
   ) {}
 
   /**
-   * Make a security admin for the realm (an account and a grant, written
-   * straight into the database, as the operator's bootstrap does), and an
-   * access token for it, bound to a fresh DPoP key and signed with the
-   * server's key, as the server issues one.
+   * Make a security admin for the realm (an account, a grant and a
+   * passkey's id, written straight into the database, as the operator's
+   * bootstrap does), and an access token for it, bound to a fresh
+   * DPoP key and signed with the server's key, as the server issues one to `clientId`, a client of the
+   * realm, after a sign-in just made: a security operation takes a sign-in
+   * at most five minutes old.
    */
-  static async create(realmId: string): Promise<Admin> {
+  static async create(realmId: string, clientId: string): Promise<Admin> {
+    const passkeyId = randomBytes(16).toString('base64url');
     const [accountId] = sql(
-      `WITH account AS (INSERT INTO users (realm_id) VALUES (${literal(realmId)}) RETURNING id)
+      `WITH account AS (INSERT INTO users (realm_id) VALUES (${literal(realmId)}) RETURNING id),
+       passkey AS (INSERT INTO user_credentials (user_id, realm_id, provider_type, external_sub)
+         SELECT id, ${literal(realmId)}, 'webauthn', ${literal(passkeyId)} FROM account)
        INSERT INTO admin_grants (user_id, built_in_role, target_realm_id)
        SELECT id, 'security-admin', ${literal(realmId)} FROM account RETURNING user_id`
     );
@@ -347,7 +391,8 @@ export class Admin {
         iss: discovery.issuer,
         sub: accountId,
         aud: 'urn:qauth:aud:admin:v1-rc.0',
-        client_id: 'plugin-github-e2e',
+        client_id: clientId,
+        auth_time: now,
         token_use: 'access',
         scope: 'qauth:admin:read qauth:admin:write qauth:admin:security',
         jti: randomUUID(),
@@ -357,7 +402,7 @@ export class Admin {
       },
       (input) => sign(null, input, signingKey)
     );
-    return new Admin(realmId, accountId, token, proofKey, proofJwk);
+    return new Admin(realmId, accountId, passkeyId, token, proofKey, proofJwk);
   }
 
   /** A DPoP proof for one call (RFC 9449 §4.2). */
@@ -375,13 +420,13 @@ export class Admin {
     );
   }
 
-  /** One admin API call, below the realm; its status and JSON body. */
+  /** One admin API call, below the realm. */
   async call(
     method: 'GET' | 'POST',
     path: string,
     body?: unknown,
     headers: Record<string, string> = {}
-  ): Promise<{ status: number; body: Record<string, unknown> }> {
+  ): Promise<AdminAnswer> {
     const fullPath = `${ADMIN_PREFIX}/realms/${this.realmId}${path}`;
     const response = await fetch(`${ADMIN}${fullPath}`, {
       method,
@@ -397,6 +442,7 @@ export class Admin {
     const text = await response.text();
     return {
       status: response.status,
+      etag: response.headers.get('etag') ?? '',
       body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>),
     };
   }
@@ -404,7 +450,8 @@ export class Admin {
   /**
    * File an approval for a security operation and approve it. The approval
    * is written as approved straight into the database: the suite has no
-   * passkey to approve it with. The server's gate checks it as it checks
+   * authenticator to approve it with, only the id of a passkey the account
+   * holds, without which the approval would not count. The server's gate checks it as it checks
    * any other.
    */
   async approved(operation: string, body: unknown): Promise<string> {
@@ -422,7 +469,7 @@ export class Admin {
     sql(
       `UPDATE admin_approvals SET status = 'approved', approvals = jsonb_build_array(jsonb_build_object(
          'approverRealmId', requester_realm_id::text, 'approverId', requester_id::text,
-         'credentialId', 'plugin-github-e2e', 'factor', 'webauthn',
+         'credentialId', ${literal(this.passkeyId)}, 'factor', 'webauthn',
          'approvedAt', (extract(epoch FROM clock_timestamp()) * 1000)::bigint))
        WHERE id = ${literal(id)}`
     );

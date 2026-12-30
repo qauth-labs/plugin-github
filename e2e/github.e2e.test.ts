@@ -3,7 +3,8 @@
  * image with the plugin installed on top (e2e/Dockerfile), against a mock
  * GitHub Enterprise Server on the deployment's private network. The suite
  * configures the plugin through the admin API, as an operator does, and signs
- * in through the server's own pages, as a browser does.
+ * in as a browser and the ceremony app's page do: through the server's
+ * redirects and its Interaction API.
  *
  * Run it through e2e/run.sh.
  */
@@ -13,10 +14,11 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import {
   Admin,
+  answerStep,
   browse,
   CookieJar,
   databaseDump,
-  formsOf,
+  interactionIdOf,
   issuedTokens,
   linkWithClass,
   literal,
@@ -25,8 +27,12 @@ import {
   mockCalls,
   mockClient,
   type MockPerson,
+  readStep,
+  SERVER,
   setPerson,
   sql,
+  STEPS,
+  type StepView,
 } from './harness.js';
 
 /** Where the test application wants the code; nothing listens there. */
@@ -54,23 +60,27 @@ async function configure(baseUrl: string): Promise<void> {
   const { clientId: githubClientId, clientSecret } = mockClient();
   const current = await admin.call('GET', '/plugins/github');
   expect(current.status).toBe(200);
-  const sealed = await admin.call('POST', '/plugins/github/secrets/seal', {
-    path: 'clientSecret',
+  const sealed = await admin.call('POST', '/secrets/seal', {
+    operation: 'plugins.update',
+    member: '/secrets/clientSecret',
+    params: { plugin: 'github' },
     value: clientSecret,
   });
-  expect(sealed.status).toBe(200);
+  expect(sealed.status, JSON.stringify(sealed.body)).toBe(200);
   const body = {
     version: current.body['version'],
     config: { clientId: githubClientId, baseUrl },
     secrets: { clientSecret: { sealed: sealed.body['sealed'] } },
   };
   const configured = await admin.call('POST', '/plugins/github/config', body, {
+    'if-match': current.etag,
     'qauth-approval': await admin.approved('plugins.update', body),
   });
   expect(configured.status, JSON.stringify(configured.body)).toBe(200);
   if (configured.body['enabled'] !== true) {
     const enableBody = { version: configured.body['version'] };
     const enabled = await admin.call('POST', '/plugins/github/enable', enableBody, {
+      'if-match': configured.etag,
       'qauth-approval': await admin.approved('plugins.enable', enableBody),
     });
     expect(enabled.status, JSON.stringify(enabled.body)).toBe(200);
@@ -86,10 +96,10 @@ interface StartedSignIn {
 }
 
 /** An application asks the server to sign someone in through GitHub. */
-async function startSignIn(): Promise<StartedSignIn> {
+async function startSignIn(extra: Readonly<Record<string, string>> = {}): Promise<StartedSignIn> {
   const jar = new CookieJar();
   const verifier = randomBytes(32).toString('base64url');
-  const authorize = new URL('/oauth/authorize', 'http://localhost:3000');
+  const authorize = new URL('/oauth/authorize', SERVER);
   authorize.search = new URLSearchParams({
     response_type: 'code',
     client_id: clientId,
@@ -99,11 +109,12 @@ async function startSignIn(): Promise<StartedSignIn> {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
     qauth_upstream: 'github',
+    ...extra,
   }).toString();
   const toStart = await browse(jar, authorize);
   expect(isRedirect(toStart)).toBe(true);
   const startUrl = toStart.headers.get('location') ?? '';
-  expect(startUrl).toMatch(/^\/ui\/upstream\/github\/start\?/);
+  expect(startUrl).toMatch(/^\/interaction\/v1-rc\.0\/upstream\/github\/start\?/);
   const start = await browse(jar, startUrl);
   expect(start.status).toBe(200);
   const href = linkWithClass(await start.text(), 'alt-action');
@@ -124,48 +135,80 @@ async function atGitHub(providerUrl: URL): Promise<URL> {
   return back;
 }
 
-/**
- * Follow the server from the callback to the application, granting consent
- * on the way when the page asks; the code the application receives.
- */
-async function toApplication(jar: CookieJar, afterCallback: Response): Promise<string> {
-  let response = afterCallback;
-  for (let step = 0; step < 10; step += 1) {
-    const location = response.headers.get('location');
-    if (isRedirect(response) && location !== null) {
-      const next = new URL(location, 'http://localhost:3000');
-      if (next.href.startsWith(REDIRECT_URI)) {
-        const code = next.searchParams.get('code');
-        expect(next.searchParams.get('error')).toBeNull();
-        expect(code).not.toBeNull();
-        return code ?? '';
-      }
-      response = await browse(jar, next);
+/** The interaction whose page the browser was sent to. */
+function pageOf(response: Response): string {
+  expect(isRedirect(response)).toBe(true);
+  const id = interactionIdOf(new URL(response.headers.get('location') ?? '', SERVER));
+  expect(id, String(response.headers.get('location'))).toBeDefined();
+  return id ?? '';
+}
+
+/** What the person answers a step with, on the way to the application. */
+function answerTo(view: StepView): Record<string, unknown> {
+  switch (view.step) {
+    case STEPS.upstreamLink:
+      // No account holds this GitHub account: start a new one.
+      expect(view.params[STEPS.upstreamLink]).toMatchObject({
+        provider: { provider: 'github', name: 'GitHub' },
+        create: true,
+      });
+      return { decision: 'create' };
+    case STEPS.profile:
+      return {};
+    case STEPS.consent:
+      return { decision: 'allow', remember: true };
+    default:
+      throw new Error(`unexpected step ${view.step}, error ${JSON.stringify(view.error)}`);
+  }
+}
+
+/** A sign-in that reached the application. */
+interface SignedIn {
+  readonly code: string;
+  /** The steps the person was asked on the way, in order. */
+  readonly steps: readonly string[];
+}
+
+/** Follow the server from the callback to the application, answering each step it asks. */
+async function toApplication(jar: CookieJar, afterCallback: Response): Promise<SignedIn> {
+  expect(isRedirect(afterCallback), await afterCallback.clone().text()).toBe(true);
+  const steps: string[] = [];
+  let next = new URL(afterCallback.headers.get('location') ?? '', SERVER);
+  for (let hop = 0; hop < 10; hop += 1) {
+    if (next.href.startsWith(REDIRECT_URI)) {
+      expect(next.searchParams.get('error')).toBeNull();
+      const code = next.searchParams.get('code');
+      expect(code).not.toBeNull();
+      return { code: code ?? '', steps };
+    }
+    const id = interactionIdOf(next);
+    if (id === undefined) {
+      const response = await browse(jar, next);
+      expect(isRedirect(response), await response.clone().text()).toBe(true);
+      next = new URL(response.headers.get('location') ?? '', SERVER);
       continue;
     }
-    expect(response.status, `step ${String(step)}`).toBe(200);
-    const consent = formsOf(await response.text()).find(
-      (form) =>
-        form.action.endsWith('/ui/consent') ||
-        form.buttons.some((button) => button.name === 'decision' && button.value === 'allow')
-    );
-    expect(consent, 'a consent form').toBeDefined();
-    if (consent === undefined) break;
-    const form = new URLSearchParams(consent.fields);
-    form.set('decision', 'allow');
-    response = await browse(jar, consent.action, { method: 'POST', form });
+    let view = await readStep(id);
+    for (;;) {
+      // A step asked twice is an answer the server refused.
+      expect(steps, JSON.stringify(view)).not.toContain(view.step);
+      steps.push(view.step);
+      const answered = await answerStep(jar, id, view, answerTo(view));
+      if (answered.result === 'redirect') {
+        next = new URL(answered.location, SERVER);
+        break;
+      }
+      view = answered.interaction;
+    }
   }
   throw new Error('the server did not send the browser back to the application');
 }
 
-/** A whole sign-in of `person`; the code the application receives. */
-async function signIn(person: MockPerson): Promise<string> {
+/** A whole sign-in of `person`, in a new browser. */
+async function signIn(person: MockPerson): Promise<SignedIn> {
   await setPerson(person);
   const { jar, providerUrl } = await startSignIn();
-  const back = await atGitHub(providerUrl);
-  const callback = await browse(jar, back);
-  expect(isRedirect(callback), await callback.clone().text()).toBe(true);
-  return toApplication(jar, callback);
+  return toApplication(jar, await browse(jar, await atGitHub(providerUrl)));
 }
 
 /** The accounts the GitHub credential of `id` belongs to. */
@@ -214,8 +257,7 @@ beforeAll(async () => {
   const [master] = sql(`SELECT id FROM realms WHERE name = 'master'`);
   if (master === undefined) throw new Error('no master realm');
   realmId = master;
-  admin = await Admin.create(realmId);
-  const registered = await fetch('http://localhost:3000/oauth/register', {
+  const registered = await fetch(`${SERVER}/oauth/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -229,6 +271,7 @@ beforeAll(async () => {
   });
   expect(registered.status).toBe(201);
   clientId = ((await registered.json()) as { client_id: string }).client_id;
+  admin = await Admin.create(realmId, clientId);
 });
 
 describe('the boot', () => {
@@ -253,7 +296,7 @@ describe('the boot', () => {
       type: 'github',
       package: '@qauth-labs/plugin-github',
       firstParty: false,
-      contract: 'qauth-auth-method/1-rc.0',
+      contract: 'qauth-auth-method/1-rc.1',
       enabled: false,
     });
   });
@@ -271,8 +314,10 @@ describe('a private base URL', () => {
     const back = await atGitHub(providerUrl);
     const callback = await browse(jar, back);
 
-    expect(callback.status).toBe(400);
-    expect(await callback.text()).toContain('We could not sign you in');
+    expect(await readStep(pageOf(callback))).toMatchObject({
+      step: STEPS.upstream,
+      error: 'provider_unavailable',
+    });
     expect(failedSignIns('upstream_unavailable')).toBe(refusedBefore + 1);
     // The egress client refused the address before anything was sent: the
     // mock saw the browser at its authorization page, and nothing else.
@@ -289,12 +334,35 @@ describe('a private base URL', () => {
   });
 });
 
+describe('the stored client secret', () => {
+  it.each([
+    ['another server', { baseUrl: UNLISTED_BASE_URL }],
+    ['github.com, by leaving the base URL out', {}],
+  ])('is not kept for %s', async (_case, moved) => {
+    const current = await admin.call('GET', '/plugins/github');
+    const body = {
+      version: current.body['version'],
+      config: { clientId: mockClient().clientId, ...moved },
+    };
+    const refused = await admin.call('POST', '/plugins/github/config', body, {
+      'if-match': current.etag,
+      'qauth-approval': await admin.approved('plugins.update', body),
+    });
+    expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    expect(JSON.stringify(refused.body)).toContain('clientSecret');
+    const after = await admin.call('GET', '/plugins/github');
+    expect(after.body['config']).toMatchObject({ baseUrl: LISTED_BASE_URL });
+  });
+});
+
 describe('sign-in', () => {
   let account: string;
 
   it('the first sign-in creates an account keyed by the numeric id', async () => {
     const before = userCount();
-    await signIn(octo);
+    const first = await signIn(octo);
+    // The person was asked whether to start a new account.
+    expect(first.steps[0]).toBe(STEPS.upstreamLink);
 
     const accounts = accountsOf(octo.id);
     expect(accounts).toHaveLength(1);
@@ -327,7 +395,8 @@ describe('sign-in', () => {
 
   it('a renamed login signs in the same account', async () => {
     const before = userCount();
-    await signIn({ ...octo, login: 'octo-renamed', name: 'Octo Renamed' });
+    const returning = await signIn({ ...octo, login: 'octo-renamed', name: 'Octo Renamed' });
+    expect(returning.steps).not.toContain(STEPS.upstreamLink);
     expect(accountsOf(octo.id)).toEqual([account]);
     expect(userCount()).toBe(before);
   });
@@ -392,6 +461,21 @@ describe('sign-in', () => {
     // The code was never redeemed.
     expect(await issuedTokens()).toHaveLength(tokensBefore);
   });
+});
+
+describe('a sign-in the application asks to be a new one', () => {
+  it.each([{ prompt: 'login' }, { max_age: '0' }])(
+    'is not taken from GitHub, which never says when the person signed in, for %o',
+    async (asked) => {
+      await setPerson(octo);
+      const { jar, providerUrl } = await startSignIn(asked);
+      // GitHub has no parameter for it, so none is made up.
+      expect(providerUrl.searchParams.has('prompt')).toBe(false);
+      expect(providerUrl.searchParams.has('max_age')).toBe(false);
+      const view = await readStep(pageOf(await browse(jar, await atGitHub(providerUrl))));
+      expect(view).toMatchObject({ step: STEPS.upstream, error: 'provider_error' });
+    }
+  );
 });
 
 describe('the access token', () => {

@@ -16,5 +16,5 @@
     "skipLibCheck": false,
     "noEmit": true
   },
-  "include": ["src", "test", "e2e", "*.ts"]
+  "include": ["src", "test", "e2e", "scripts", "*.ts"]
 }

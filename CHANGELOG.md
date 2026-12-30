@@ -8,6 +8,8 @@ release (RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0-rc.0]
+
 For QAuth 0.4. Nothing changes at GitHub. A realm keeps its configuration,
 unless it was last configured on QAuth 0.2.0: there the plugin is off after the
 upgrade until it is configured and enabled again. The README's "Move from 0.1.0"
@@ -87,6 +89,7 @@ The first release candidate. Experimental: QAuth loads it only with
   publishing, for a maintainer's approval with 2FA.
 
 [#3]: https://github.com/qauth-labs/plugin-github/issues/3
-[Unreleased]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/qauth-labs/plugin-github/compare/v0.2.0-rc.0...HEAD
+[0.2.0-rc.0]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0...v0.2.0-rc.0
 [0.1.0]: https://github.com/qauth-labs/plugin-github/compare/v0.1.0-rc.0...v0.1.0
 [0.1.0-rc.0]: https://github.com/qauth-labs/plugin-github/releases/tag/v0.1.0-rc.0

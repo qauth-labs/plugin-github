@@ -10,10 +10,14 @@ release (RELEASING.md).
 
 ## [0.2.0] - 2026-12-30
 
-The release for QAuth 0.4, on npm's `latest` dist-tag. It has everything listed
-under `0.2.0-rc.0` below, breaking changes included; the README's "Move from
-0.1.0" has the steps. Experimental: QAuth loads it only with
-`PLUGIN_API_ENABLED=true`, and its plugin API may change before QAuth 1.0.
+The release for QAuth 0.4, on npm's `latest` dist-tag. **Breaking**: QAuth 0.2
+and 0.3 do not load it, and QAuth 0.4 does not start with `0.1.0`. The changes
+since `0.1.0` are those of
+[`0.2.0-rc.0`](https://github.com/qauth-labs/plugin-github/releases/tag/v0.2.0-rc.0),
+and the README's
+[Move from 0.1.0](https://github.com/qauth-labs/plugin-github/blob/v0.2.0/README.md#move-from-010)
+has the steps. Experimental: QAuth loads it only with `PLUGIN_API_ENABLED=true`,
+and its plugin API may change before QAuth 1.0.
 
 ### Changed
 
